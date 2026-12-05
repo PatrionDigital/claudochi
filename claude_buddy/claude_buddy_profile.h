@@ -24,6 +24,14 @@ void claude_buddy_profile_set_rx_callback(
     ClaudeBuddyRxCallback cb,
     void* ctx);
 
+/* Invoked from BLE thread context when the Mac helper writes one alert
+ * (a single JSON object, <= 244 bytes) to the Claudochi Alert Service.
+ * Same rules as the RX callback: copy and return. */
+void claude_buddy_profile_set_alert_callback(
+    FuriHalBleProfileBase* profile,
+    ClaudeBuddyRxCallback cb,
+    void* ctx);
+
 void claude_buddy_profile_set_conn_callback(
     FuriHalBleProfileBase* profile,
     ClaudeBuddyConnCallback cb,

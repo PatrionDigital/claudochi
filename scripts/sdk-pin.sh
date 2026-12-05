@@ -13,9 +13,9 @@
 
 set -euo pipefail
 
-PINNED_VERSION="unlshd-086"
-PINNED_URL="https://unleashedflip.com/fw/unlshd-086/flipper-z-f7-sdk-unlshd-086.zip"
-PINNED_SHA256="ffb4a07976073d079a5c56717a785e27a4167dff4cf7b755db66b24ff1e3e588"
+PINNED_VERSION="unlshd-095"
+PINNED_URL="https://unleashedflip.com/fw/unlshd-095/flipper-z-f7-sdk-unlshd-095.zip"
+PINNED_SHA256="9b24f65db6410e2c34fb8ec85038fee579f190269f35a2d6c7d799a25c5d493b"
 
 echo ">>> Pinning ufbt SDK to ${PINNED_VERSION}"
 echo ">>> URL: ${PINNED_URL}"

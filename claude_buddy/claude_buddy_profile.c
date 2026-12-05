@@ -25,6 +25,23 @@
 
 static const Service_UUID_t service_uuid = {.Service_UUID_128 = NUS_UUID128(0x01)};
 
+/* =========================================================================
+ *  Claudochi Alert Service — our own, separate from NUS.
+ *  Canonical:  c1a0d0c1-000N-4c0d-9a1e-7e57a1e7c0c1  (N=1 service, 2 write)
+ *
+ *  Claude Desktop only ever touches NUS (it lists NUS alone in Web
+ *  Bluetooth's optionalServices), so a second service is invisible to it
+ *  and the Hardware Buddy protocol stays untouched. The Mac helper
+ *  (mac-helper/) reaches this service over the SAME bonded link Desktop
+ *  already holds: CoreBluetooth's retrieveConnectedPeripherals returns
+ *  peripherals other apps have connected, and the OS shares the link.
+ * ========================================================================= */
+#define ALERT_UUID128(_last4) \
+    { 0xc1, 0xc0, 0xe7, 0xa1, 0x57, 0x7e, 0x1e, 0x9a, \
+      0x0d, 0x4c, (_last4), 0x00, 0xc1, 0xd0, 0xa0, 0xc1 }
+
+static const Service_UUID_t alert_service_uuid = {.Service_UUID_128 = ALERT_UUID128(0x01)};
+
 /* ATT_MTU=247 default on WB55 → 244 payload bytes per notification. */
 #define CLAUDE_BUDDY_MAX_PAYLOAD (244)
 
@@ -83,6 +100,18 @@ static const BleGattCharacteristicParams claude_buddy_chars[ClaudeBuddyCharCount
          .is_variable = CHAR_VALUE_LEN_VARIABLE},
 };
 
+static const BleGattCharacteristicParams claude_buddy_alert_char = {
+    .name = "claudochi_alert",
+    .data_prop_type = FlipperGattCharacteristicDataFixed,
+    .data.fixed = {.ptr = NULL, .length = CLAUDE_BUDDY_MAX_PAYLOAD},
+    .uuid.Char_UUID_128 = ALERT_UUID128(0x02),
+    .uuid_type = UUID_TYPE_128,
+    .char_properties = CHAR_PROP_WRITE,
+    .security_permissions = CLAUDE_BUDDY_PERM_WRITE,
+    .gatt_evt_mask = GATT_NOTIFY_ATTRIBUTE_WRITE,
+    .is_variable = CHAR_VALUE_LEN_VARIABLE,
+};
+
 /* =========================================================================
  *  Profile instance
  * ========================================================================= */
@@ -95,6 +124,12 @@ typedef struct {
 
     ClaudeBuddyRxCallback rx_cb;
     void* rx_ctx;
+
+    /* Claudochi Alert Service — one write characteristic. */
+    uint16_t alert_svc_handle;
+    BleGattCharacteristicInstance alert_char;
+    ClaudeBuddyRxCallback alert_cb;
+    void* alert_ctx;
     ClaudeBuddyConnCallback conn_cb;
     void* conn_ctx;
     bool cccd_enabled;
@@ -152,6 +187,13 @@ static BleEventAckStatus claude_buddy_on_ble_event(void* event, void* context) {
         return BleEventAckFlowEnable;
     }
 
+    if(p->alert_svc_handle && mod->Attr_Handle == p->alert_char.handle + 1) {
+        if(p->alert_cb && mod->Attr_Data_Length > 0) {
+            p->alert_cb(mod->Attr_Data, mod->Attr_Data_Length, p->alert_ctx);
+        }
+        return BleEventAckFlowEnable;
+    }
+
     if(mod->Attr_Handle == tx_cccd_h) {
         bool was_enabled = p->cccd_enabled;
         p->cccd_enabled = (mod->Attr_Data_Length >= 1) && ((mod->Attr_Data[0] & 0x01) != 0);
@@ -188,6 +230,18 @@ static FuriHalBleProfileBase* claude_buddy_profile_start(FuriHalBleProfileParams
         ble_gatt_characteristic_init(p->svc_handle, &claude_buddy_chars[i], &p->chars[i]);
     }
 
+    /* Alert service: svc + char(decl,value) + slack. A failure here is
+     * not fatal — Hardware Buddy keeps working, only thread alerts from
+     * the Mac helper are lost. */
+    if(ble_gatt_service_add(
+           UUID_TYPE_128, &alert_service_uuid, PRIMARY_SERVICE, 4, &p->alert_svc_handle)) {
+        ble_gatt_characteristic_init(
+            p->alert_svc_handle, &claude_buddy_alert_char, &p->alert_char);
+    } else {
+        FURI_LOG_E(TAG, "alert service add failed");
+        p->alert_svc_handle = 0;
+    }
+
     return &p->base;
 }
 
@@ -201,6 +255,10 @@ static void claude_buddy_profile_stop(FuriHalBleProfileBase* base) {
         ble_gatt_characteristic_delete(p->svc_handle, &p->chars[i]);
     }
     if(p->svc_handle) ble_gatt_service_delete(p->svc_handle);
+    if(p->alert_svc_handle) {
+        ble_gatt_characteristic_delete(p->alert_svc_handle, &p->alert_char);
+        ble_gatt_service_delete(p->alert_svc_handle);
+    }
     if(p->tx_mtx) furi_mutex_free(p->tx_mtx);
     free(p);
 }
@@ -333,6 +391,16 @@ void claude_buddy_profile_set_rx_callback(
     ClaudeBuddyProfile* p = (ClaudeBuddyProfile*)base;
     p->rx_cb = cb;
     p->rx_ctx = ctx;
+}
+
+void claude_buddy_profile_set_alert_callback(
+    FuriHalBleProfileBase* base,
+    ClaudeBuddyRxCallback cb,
+    void* ctx) {
+    furi_check(base && base->config == ble_profile_claude_buddy);
+    ClaudeBuddyProfile* p = (ClaudeBuddyProfile*)base;
+    p->alert_cb = cb;
+    p->alert_ctx = ctx;
 }
 
 void claude_buddy_profile_set_conn_callback(

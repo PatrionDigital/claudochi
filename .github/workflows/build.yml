@@ -40,3 +40,11 @@ jobs:
           name: claude_buddy.fap
           path: claude_buddy/dist/claude_buddy.fap
           retention-days: 14
+
+  mac-helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build claudochi-alert
+        run: ./mac-helper/build.sh

@@ -100,6 +100,68 @@ Combined bar state derives mood: both high → `content`, food high + play low �
 - Persistent state on SD card at `/ext/apps_data/claude_buddy/state.bin` —
   the pet remembers age, feed, play, and lifetime approvals across reboots.
 
+## Thread alerts (v0.7.0)
+
+Claudochi can tell you when something needs you, with a beep, a buzz and a
+full-screen card:
+
+- **Look at &lt;thread&gt; thread**: a Claude project thread is blocked on you
+  (a question, a decision, an approval). Sent by the Mac helper below.
+- **Your turn**: a Claude Desktop session stopped generating and stayed
+  stopped for 4 s, read from the Hardware Buddy heartbeat. Long-press **OK** on
+  the home screen to turn these on or off (saved on the SD card).
+
+**OK** or **Back** dismisses the card (Back does not quit while a card is up).
+Up to four cards queue, newest last, shown as `1/3`. An unread card re-beeps
+every 2 minutes, three times at most. The permission prompt always wins; a card
+waits underneath it. Sound and buzz follow the Flipper's own volume and vibro
+settings.
+
+### How the thread title reaches the Flipper
+
+The Hardware Buddy protocol carries no session or thread names, so titles come
+in on a second Bluetooth service, the **Claudochi Alert Service**
+(`c1a0d0c1-0001-4c0d-9a1e-7e57a1e7c0c1`, write characteristic `...0002...`).
+Claude Desktop only uses the Nordic UART Service and never sees it. The Mac
+helper finds the Flipper with CoreBluetooth's
+`retrieveConnectedPeripherals(withServices:)`, which returns peripherals other
+apps have connected, and shares Desktop's existing link. No USB, no second
+pairing.
+
+Each write is one JSON object:
+
+```json
+{"look":"Fix Safari export button","id":"cmsg_0169..."}
+{"clear":"cmsg_0169..."}
+{"clear":"*"}
+```
+
+### Mac helper (`mac-helper/`)
+
+```sh
+./mac-helper/build.sh                       # needs Xcode command line tools
+mac-helper/bin/claudochi-alert look "Fix Safari export button"   # test it
+mac-helper/bin/claudochi-alert clear "*"
+./mac-helper/install-agent.sh ~/Projects/MEIDAIMAE/.claudochi    # run at login
+```
+
+`watch` mode reads one JSON file per thread in each folder it watches:
+
+```json
+{"id":"cmsg_0169...","title":"Fix Safari export button","needs":true}
+```
+
+`"needs": true` raises the card, `false` (or deleting the file) clears it.
+Everything still waiting is re-sent when the Flipper reconnects. The helper puts
+a `.gitignore` of `*` in each folder so the files stay out of git. Logs go to
+`~/Library/Logs/claudochi-alert.log`. The first run asks for Bluetooth
+permission; if the login agent never asks, add `bin/claudochi-alert` under
+System Settings > Privacy & Security > Bluetooth.
+
+Claude project threads write these files through the folder access they
+already have on your Mac, when they stop to wait for you and again when they
+are unblocked.
+
 ## Requirements
 
 - **Flipper Zero running Unleashed firmware** (any recent `unlshd-*` release).
@@ -200,6 +262,7 @@ claudochi/
 │   ├── claude_buddy_profile.{h,c}      # BLE profile (NUS GATT + advertising)
 │   ├── ble_stack_shim.h                # vendored HCI packet types + VSEVT codes
 │   └── jsmn.h                          # vendored MIT-licensed JSON parser
+├── mac-helper/                         # claudochi-alert: thread alerts over the shared BLE link
 ├── reference/                          # shallow Unleashed clone (gitignored)
 ├── TODO.md                             # living backlog
 └── README.md

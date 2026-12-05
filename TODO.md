@@ -64,6 +64,13 @@ Loose prioritization. Top groups are in rough "most likely next" order; mark ite
 - [x] `{"time":[epoch, tz_offset]}` → cached (epoch + tz + receive tick)
 - [x] `{"evt":"turn",...}` → counter increment
 
+### v0.7 — thread alerts
+- [x] Full-screen alert card + two-tone beep, queue of 4, re-beep every 2 min (max 3)
+- [x] "Your turn" from the heartbeat (running fell, total held, 4 s settle); long-press OK toggles, persisted
+- [x] Claudochi Alert Service (second GATT service, outside NUS) for titled "Look at <thread> thread" alerts
+- [x] `mac-helper/claudochi-alert` (Swift, CoreBluetooth): shares Desktop's link, watches per-thread JSON files
+- [ ] On-device validation: card layout, beep, link sharing with Desktop connected
+
 ## Now
 
 *(nothing actively in progress)*

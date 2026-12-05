@@ -191,6 +191,15 @@ sends `{"cancel":"h1a2b"}` to close the battle. If the Flipper can't be reached,
 or nobody answers within the ttl, the hook prints nothing and Claude's prompt
 decides. Cloud sessions never run hooks on your Mac, so they can't use this.
 
+**The login agent must be running** (`install-agent.sh`). macOS kills any
+process Claude Code starts the moment it touches Bluetooth, because Claude's
+bundle has no Bluetooth usage entry. So the hook never uses Bluetooth itself
+when the agent is alive: it drops `<id>.ask` into
+`~/Library/Application Support/claudochi-alert/hooks/`, the agent (started by
+launchd, with its own Bluetooth permission) sends it and writes `<id>.answer`
+back. Run by hand from Terminal with no agent, `hook` talks to the Flipper
+directly instead.
+
 ## Requirements
 
 - **Flipper Zero running Unleashed firmware** (any recent `unlshd-*` release).

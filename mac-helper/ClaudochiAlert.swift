@@ -9,7 +9,7 @@
 // never disturbs Hardware Buddy and needs no USB cable.
 //
 // Usage:
-//   claudochi-alert look "<thread title>" [--id <thread id>]
+//   claudochi-alert look "<thread title>" [--id <thread id>] [--project <name>]
 //   claudochi-alert clear <thread id | *>
 //   claudochi-alert watch <folder> [<folder> ...]
 //   claudochi-alert hook [--ttl <seconds>]
@@ -21,7 +21,7 @@
 // if the Flipper can't be reached or nobody answers before the ttl.
 //
 // watch: every few seconds, reads *.json in each folder. Each file is one
-// thread:  {"id":"cmsg_...","title":"Fix Safari export button","needs":true}
+// thread:  {"id":"cmsg_...","title":"Fix Safari export button","project":"Meidaimae","needs":true}
 // A file whose "needs" turns true raises an alert; false (or the file going
 // away) clears it. Everything still needing you is re-sent whenever the
 // Flipper reconnects, since Claudochi keeps alerts in memory only.
@@ -57,10 +57,42 @@ func payload(_ obj: [String: String]) -> Data? {
     return d
 }
 
-func lookPayload(title: String, id: String) -> Data? {
+func lookPayload(title: String, id: String, proj: String? = nil) -> Data? {
     var idv = id
     if idv.utf8.count > 40 { idv = String(idv.suffix(40)) }
-    return payload(["look": asciiTitle(title), "id": idv])
+    var obj = ["look": asciiTitle(title), "id": idv]
+    if let p = proj.map(asciiTitle), !p.isEmpty { obj["proj"] = String(p.prefix(23)) }
+    return payload(obj)
+}
+
+/// Project name for a session: the git repo folder holding `cwd`, else cwd's own name.
+func projectName(cwd: String) -> String {
+    var dir = URL(fileURLWithPath: cwd, isDirectory: true)
+    let start = dir
+    while dir.path != "/" {
+        if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) {
+            return dir.lastPathComponent
+        }
+        dir.deleteLastPathComponent()
+    }
+    return start.lastPathComponent
+}
+
+/// The session's title from its transcript, as the session list shows it:
+/// a title you set wins over Claude's generated one; the latest of each.
+func sessionTitle(transcript: String) -> String? {
+    guard let d = FileManager.default.contents(atPath: (transcript as NSString).expandingTildeInPath),
+          let text = String(data: d, encoding: .utf8) else { return nil }
+    var generated: String?
+    for line in text.split(separator: "\n").reversed() where line.contains("itle") || line.contains("summary") {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let type = o["type"] as? String else { continue }
+        let value = (o["customTitle"] ?? o["aiTitle"] ?? o["title"] ?? o["summary"]) as? String
+        guard let v = value, !v.isEmpty else { continue }
+        if type.contains("custom") { return v }
+        if generated == nil, type.contains("title") || type == "summary" { generated = v }
+    }
+    return generated
 }
 
 final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
@@ -232,7 +264,7 @@ final class Link: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
 /// Watches folders of per-thread JSON files.
 final class Watcher {
-    struct Thread: Equatable { let title: String; let needs: Bool }
+    struct Thread: Equatable { let title: String; let needs: Bool; let proj: String? }
     private let folders: [URL]
     private let link: Link
     private var known: [String: Thread] = [:]
@@ -263,7 +295,7 @@ final class Watcher {
                 let id = (o["id"] as? String) ?? u.deletingPathExtension().lastPathComponent
                 let title = (o["title"] as? String) ?? id
                 let needs = (o["needs"] as? Bool) ?? true
-                out[id] = Thread(title: title, needs: needs)
+                out[id] = Thread(title: title, needs: needs, proj: o["project"] as? String)
             }
         }
         return out
@@ -274,7 +306,7 @@ final class Watcher {
         for (id, t) in now where t != known[id] {
             if t.needs {
                 log("look: \(t.title)")
-                if let d = lookPayload(title: t.title, id: id) { link.send(d) }
+                if let d = lookPayload(title: t.title, id: id, proj: t.proj) { link.send(d) }
             } else if known[id]?.needs == true {
                 log("clear: \(t.title)")
                 if let d = payload(["clear": id]) { link.send(d) }
@@ -289,7 +321,7 @@ final class Watcher {
 
     private func resendAll() {
         for (id, t) in known where t.needs {
-            if let d = lookPayload(title: t.title, id: id) { link.send(d) }
+            if let d = lookPayload(title: t.title, id: id, proj: t.proj) { link.send(d) }
         }
     }
 }
@@ -402,10 +434,18 @@ final class Hook {
         hint = asciiTitle(hint)
 
         var obj: [String: Any] = ["ask": tool, "id": id, "ttl": ttl]
-        if !hint.isEmpty { obj["hint"] = String(hint.prefix(80)) }
+        if let cwd = hook["cwd"] as? String {
+            let p = asciiTitle(projectName(cwd: cwd))
+            if !p.isEmpty { obj["proj"] = String(p.prefix(23)) }
+        }
+        if let tp = hook["transcript_path"] as? String, let t = sessionTitle(transcript: tp) {
+            let a = asciiTitle(t)
+            if !a.isEmpty { obj["thread"] = String(a.prefix(47)) }
+        }
+        if !hint.isEmpty { obj["hint"] = String(hint.prefix(60)) }
         var d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
-        if (d?.count ?? 0) > maxWrite {
-            obj["hint"] = nil
+        for drop in ["hint", "thread"] where (d?.count ?? 0) > maxWrite {
+            obj[drop] = nil
             d = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
         }
         guard let msg = d, msg.count <= maxWrite else { exit(0) }
@@ -486,7 +526,7 @@ final class Hook {
 func usage() -> Never {
     print("""
     usage:
-      claudochi-alert look "<thread title>" [--id <thread id>]
+      claudochi-alert look "<thread title>" [--id <thread id>] [--project <name>]
       claudochi-alert clear <thread id | *>
       claudochi-alert watch <folder> [<folder> ...]
       claudochi-alert hook [--ttl <seconds>]     (Claude Code PermissionRequest hook)
@@ -507,7 +547,9 @@ case "look":
     guard let title = args.first else { usage() }
     var id = title
     if let i = args.firstIndex(of: "--id"), i + 1 < args.count { id = args[i + 1] }
-    guard let d = lookPayload(title: title, id: id) else { usage() }
+    var proj: String?
+    if let i = args.firstIndex(of: "--project"), i + 1 < args.count { proj = args[i + 1] }
+    guard let d = lookPayload(title: title, id: id, proj: proj) else { usage() }
     let link = Link()
     link.send(d)
     link.onDrained = { exit(0) }

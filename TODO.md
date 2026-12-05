@@ -71,6 +71,12 @@ Loose prioritization. Top groups are in rough "most likely next" order; mark ite
 - [x] `mac-helper/claudochi-alert` (Swift, CoreBluetooth): shares Desktop's link, watches per-thread JSON files
 - [ ] On-device validation: card layout, beep, link sharing with Desktop connected
 
+### v0.8 — battle screen from Claude Code hooks
+- [x] Alert Service reply characteristic (notify) for ONCE / DENY
+- [x] `{"ask"}` / `{"cancel"}` hook battles, ttl expiry, Desktop prompt outranks
+- [x] `claudochi-alert hook`: PermissionRequest hook, races Claude's own prompt
+- [ ] On-device validation with a Claude Code session in Ask mode
+
 ## Now
 
 *(nothing actively in progress)*

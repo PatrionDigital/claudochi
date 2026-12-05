@@ -79,6 +79,8 @@ typedef enum {
 #define TURN_DONE_SETTLE_MS (4000u)   /* running must stay down this long */
 #define TOAST_LINGER_MS     (1500u)
 #define MAIN_LOOP_POLL_MS   (200)
+#define HOOK_TTL_DEFAULT_S  (90u)   /* hook battle expires if never answered */
+#define HOOK_TTL_MAX_S      (600u)
 
 typedef struct {
     AlertKind kind;
@@ -399,6 +401,14 @@ typedef struct {
     bool turn_alerts_off; /* persisted */
     uint32_t turn_done_at_ms; /* 0 = nothing pending */
     int turn_done_running;
+
+    /* Battle screen raised by the Mac helper's Claude Code permission
+     * hook ({"ask":...} on the Alert Service) rather than by Desktop's
+     * heartbeat. Shares the prompt fields and mode == Prompt; the answer
+     * goes back on the Alert Service reply characteristic, not NUS. */
+    bool prompt_from_hook;
+    uint32_t hook_prompt_expires_ms;
+    bool hook_buzz_pending;
 
     /* Short on-screen confirmation (e.g. "Turn alerts: OFF"). */
     char toast[24];
@@ -1045,6 +1055,10 @@ static void alert_clear(ClaudeBuddyApp* app, const char* id) {
  *   {"look":"<thread title>","id":"<thread id>"}   show / update
  *   {"clear":"<thread id>"}                         thread no longer blocked
  *   {"clear":"*"}                                   clear all thread alerts
+ *   {"ask":"<tool>","hint":"...","id":"<req id>","ttl":90}
+ *                                                   battle screen for a
+ *                                                   Claude Code permission hook
+ *   {"cancel":"<req id>"}                           hook answered elsewhere
  * id is optional on "look" (the title stands in). Runs on the RX thread. */
 static void handle_alert_line(ClaudeBuddyApp* app, const char* line, size_t line_len) {
     jsmn_parser parser;
@@ -1063,6 +1077,45 @@ static void handle_alert_line(ClaudeBuddyApp* app, const char* line, size_t line
             json_tok_strcpy(line, &tokens[v], id, sizeof(id));
         if(!id[0]) strlcpy(id, title, sizeof(id));
         if(title[0]) alert_push(app, AlertKindThread, id, title);
+    } else if((v = json_find_key(line, tokens, n, "ask")) >= 0 && tokens[v].type == JSMN_STRING) {
+        /* Desktop's own prompt outranks a hook prompt: the hook races
+         * Claude's normal prompt anyway, so dropping it loses nothing. */
+        if(app->mode != ClaudeBuddyModePrompt || app->prompt_from_hook) {
+            json_tok_strcpy(line, &tokens[v], app->prompt_tool, sizeof(app->prompt_tool));
+            app->prompt_id[0] = '\0';
+            app->prompt_hint[0] = '\0';
+            if((v = json_find_key(line, tokens, n, "id")) >= 0 && tokens[v].type == JSMN_STRING)
+                json_tok_strcpy(line, &tokens[v], app->prompt_id, sizeof(app->prompt_id));
+            if((v = json_find_key(line, tokens, n, "hint")) >= 0 &&
+               tokens[v].type == JSMN_STRING)
+                json_tok_strcpy(line, &tokens[v], app->prompt_hint, sizeof(app->prompt_hint));
+            uint32_t ttl = HOOK_TTL_DEFAULT_S;
+            if((v = json_find_key(line, tokens, n, "ttl")) >= 0 &&
+               tokens[v].type == JSMN_PRIMITIVE) {
+                int t = json_tok_int(line, &tokens[v]);
+                if(t > 0) ttl = (uint32_t)t;
+            }
+            if(ttl > HOOK_TTL_MAX_S) ttl = HOOK_TTL_MAX_S;
+            if(app->prompt_id[0]) {
+                uint32_t now = furi_get_tick();
+                app->mode = ClaudeBuddyModePrompt;
+                app->prompt_from_hook = true;
+                app->prompt_cursor_col = 0;
+                app->prompt_shown_at_ms = now;
+                app->hook_prompt_expires_ms = now + ttl * 1000u;
+                app->hook_buzz_pending = true;
+                ensure_anim(app, pet_state_derive(app));
+            }
+        }
+    } else if(
+        (v = json_find_key(line, tokens, n, "cancel")) >= 0 && tokens[v].type == JSMN_STRING) {
+        json_tok_strcpy(line, &tokens[v], id, sizeof(id));
+        if(app->prompt_from_hook && strcmp(app->prompt_id, id) == 0) {
+            app->mode = ClaudeBuddyModeNormal;
+            app->prompt_from_hook = false;
+            app->prompt_id[0] = '\0';
+            ensure_anim(app, pet_state_derive(app));
+        }
     } else if(
         (v = json_find_key(line, tokens, n, "clear")) >= 0 && tokens[v].type == JSMN_STRING) {
         json_tok_strcpy(line, &tokens[v], id, sizeof(id));
@@ -1104,8 +1157,22 @@ static void alert_drain(ClaudeBuddyApp* app) {
  * buzzer runs (see claudegotchi_reset). */
 static void alerts_service(ClaudeBuddyApp* app) {
     bool beep = false;
+    bool hook_buzz = false;
     furi_mutex_acquire(app->mtx, FuriWaitForever);
     uint32_t now = furi_get_tick();
+
+    /* Hook battle nobody answered: the hook has long since timed out
+     * and Claude's own prompt took it, so just drop the screen. */
+    if(app->prompt_from_hook && (int32_t)(now - app->hook_prompt_expires_ms) >= 0) {
+        app->mode = ClaudeBuddyModeNormal;
+        app->prompt_from_hook = false;
+        app->prompt_id[0] = '\0';
+        ensure_anim(app, pet_state_derive(app));
+    }
+    if(app->hook_buzz_pending) {
+        app->hook_buzz_pending = false;
+        hook_buzz = app->prompt_from_hook;
+    }
 
     if(app->turn_done_at_ms && now - app->turn_done_at_ms >= TURN_DONE_SETTLE_MS) {
         if(!app->turn_alerts_off && app->bt_status == BtStatusConnected &&
@@ -1135,6 +1202,12 @@ static void alerts_service(ClaudeBuddyApp* app) {
 
     if(beep && app->notifications) {
         notification_message(app->notifications, &sequence_claudochi_alert);
+        view_port_update(app->view_port);
+    }
+    /* Same buzz as a Desktop prompt (see handle_rx_line). */
+    if(hook_buzz && app->notifications) {
+        notification_message(app->notifications, &sequence_single_vibro);
+        notification_message(app->notifications, &sequence_display_backlight_on);
         view_port_update(app->view_port);
     }
 }
@@ -1291,6 +1364,7 @@ static void handle_rx_line(ClaudeBuddyApp* app, const char* line, size_t line_le
     }
 
     ClaudeBuddyMode prev_mode = app->mode;
+    bool was_hook = app->prompt_from_hook;
     int p_idx = json_find_key(line, tokens, n, "prompt");
     if(p_idx >= 0 && tokens[p_idx].type == JSMN_OBJECT) {
         if((v = json_find_key(line, tokens, n, "id")) >= 0)
@@ -1300,12 +1374,14 @@ static void handle_rx_line(ClaudeBuddyApp* app, const char* line, size_t line_le
         if((v = json_find_key(line, tokens, n, "hint")) >= 0)
             json_tok_strcpy(line, &tokens[v], app->prompt_hint, sizeof(app->prompt_hint));
         app->mode = ClaudeBuddyModePrompt;
-    } else {
-        /* Desktop cleared the prompt — drop the modal. */
+        app->prompt_from_hook = false; /* Desktop's prompt takes the screen */
+    } else if(!app->prompt_from_hook) {
+        /* Desktop cleared the prompt — drop the modal. A hook battle
+         * isn't Desktop's to clear; it ends on answer, cancel or ttl. */
         app->mode = ClaudeBuddyModeNormal;
     }
-    bool entering_prompt = (prev_mode != ClaudeBuddyModePrompt) &&
-                           (app->mode == ClaudeBuddyModePrompt);
+    bool entering_prompt = (prev_mode != ClaudeBuddyModePrompt || was_hook) &&
+                           (app->mode == ClaudeBuddyModePrompt) && !app->prompt_from_hook;
     if(entering_prompt) {
         /* Stamp the time so the input handler can detect fast approval. */
         app->prompt_shown_at_ms = furi_get_tick();
@@ -1845,10 +1921,21 @@ int32_t claude_buddy_app(void* p) {
         furi_mutex_acquire(app->mtx, FuriWaitForever);
         const char* decision =
             (app->prompt_cursor_col == 0) ? "once" : "deny";
+        bool from_hook = app->prompt_from_hook && strcmp(app->prompt_id, id) == 0;
         furi_mutex_release(app->mtx);
 
         bool tx_ok = false;
-        if(app->profile) {
+        if(app->profile && from_hook) {
+            /* Hook battle: answer on the Alert Service, where the Mac
+             * helper's hook process is waiting for this id. */
+            char json[96];
+            int n = snprintf(
+                json, sizeof(json), "{\"answer\":\"%s\",\"id\":\"%s\"}\n", decision, id);
+            if(n > 0 && (size_t)n < sizeof(json)) {
+                tx_ok = claude_buddy_profile_alert_reply(
+                    app->profile, (const uint8_t*)json, (uint16_t)n);
+            }
+        } else if(app->profile) {
             char json[160];
             int n = snprintf(
                 json,
@@ -1877,6 +1964,7 @@ int32_t claude_buddy_app(void* p) {
         furi_mutex_acquire(app->mtx, FuriWaitForever);
         app->mode = ClaudeBuddyModeNormal;
         app->prompt_id[0] = '\0';
+        app->prompt_from_hook = false;
         (void)tx_ok;
         /* Kick off the narration phase — modal stays visible showing
          * "Claudochi used X!" for NARRATION_LINGER_MS even though

@@ -46,6 +46,14 @@ bool claude_buddy_profile_tx(
     const uint8_t* data,
     uint16_t len);
 
+/* Notify one JSON line on the Claudochi Alert Service's reply
+ * characteristic (battle-screen answers to the Mac helper's hook mode).
+ * Same limits as claude_buddy_profile_tx. */
+bool claude_buddy_profile_alert_reply(
+    FuriHalBleProfileBase* profile,
+    const uint8_t* data,
+    uint16_t len);
+
 #ifdef __cplusplus
 }
 #endif

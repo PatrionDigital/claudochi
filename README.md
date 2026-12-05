@@ -162,6 +162,35 @@ Claude project threads write these files through the folder access they
 already have on your Mac, when they stop to wait for you and again when they
 are unblocked.
 
+### Battle screen for any Claude Code session (v0.8.0)
+
+Desktop only sends permission prompts from its own local sessions. A Claude
+Code `PermissionRequest` hook brings the battle screen to every Claude Code
+session on the Mac (Terminal, Desktop, Remote Control) that isn't in auto mode:
+
+```json
+{
+  "hooks": {
+    "PermissionRequest": [
+      { "matcher": "*",
+        "hooks": [ { "type": "command",
+                     "command": "~/Projects/RADERADO/mac-helper/bin/claudochi-alert hook",
+                     "timeout": 60 } ] }
+    ]
+  }
+}
+```
+
+Put that in `~/.claude/settings.json` (all projects) or a project's
+`.claude/settings.json`. The hook writes `{"ask":"Bash","hint":"...","id":"h1a2b","ttl":55}`
+to the Alert Service, the Flipper opens "Wild Bash appeared!", and ONCE / DENY
+comes back on the reply characteristic (`...0003...`, notify) as
+`{"answer":"once","id":"h1a2b"}`. Claude's own prompt stays up at the same time
+and whichever you answer first wins; answering in Claude ends the hook, which
+sends `{"cancel":"h1a2b"}` to close the battle. If the Flipper can't be reached,
+or nobody answers within the ttl, the hook prints nothing and Claude's prompt
+decides. Cloud sessions never run hooks on your Mac, so they can't use this.
+
 ## Requirements
 
 - **Flipper Zero running Unleashed firmware** (any recent `unlshd-*` release).

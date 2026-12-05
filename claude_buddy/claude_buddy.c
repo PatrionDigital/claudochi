@@ -86,6 +86,7 @@ typedef struct {
     AlertKind kind;
     char id[ALERT_ID_LEN];
     char title[ALERT_TITLE_LEN];
+    char proj[24]; /* optional: project the thread belongs to */
 } ClaudeBuddyAlert;
 
 
@@ -240,6 +241,11 @@ typedef struct {
     char prompt_id[48];
     char prompt_tool[32];
     char prompt_hint[96]; /* parsed but not rendered — Pokemon modal has no room */
+    /* Hook battles only: project folder and session title, drawn in the
+     * combat zone's left slot in place of the "?" glyph. Empty for
+     * Desktop prompts (the heartbeat doesn't say which session). */
+    char prompt_proj[24];
+    char prompt_thread[48];
     /* Pokemon-style action row cursor. col=0 selects ONCE, col=1
      * selects DENY. Reset to 0 on each new prompt. Only `once` and
      * `deny` are valid decisions per REFERENCE.md. */
@@ -1011,10 +1017,16 @@ static void handle_cmd(
 /* Must hold mtx. Same id replaces the queued alert in place (a thread
  * renamed, or the helper re-sending) without a fresh beep. A full queue
  * drops the oldest. */
-static void alert_push(ClaudeBuddyApp* app, AlertKind kind, const char* id, const char* title) {
+static void alert_push(
+    ClaudeBuddyApp* app,
+    AlertKind kind,
+    const char* id,
+    const char* title,
+    const char* proj) {
     for(uint8_t i = 0; i < app->alert_count; i++) {
         if(app->alerts[i].kind == kind && strcmp(app->alerts[i].id, id) == 0) {
             strlcpy(app->alerts[i].title, title, sizeof(app->alerts[i].title));
+            strlcpy(app->alerts[i].proj, proj, sizeof(app->alerts[i].proj));
             return;
         }
     }
@@ -1026,6 +1038,7 @@ static void alert_push(ClaudeBuddyApp* app, AlertKind kind, const char* id, cons
     a->kind = kind;
     strlcpy(a->id, id, sizeof(a->id));
     strlcpy(a->title, title, sizeof(a->title));
+    strlcpy(a->proj, proj, sizeof(a->proj));
     app->alert_beep_pending = true;
 }
 
@@ -1062,13 +1075,14 @@ static void alert_clear(ClaudeBuddyApp* app, const char* id) {
  * id is optional on "look" (the title stands in). Runs on the RX thread. */
 static void handle_alert_line(ClaudeBuddyApp* app, const char* line, size_t line_len) {
     jsmn_parser parser;
-    jsmntok_t tokens[16];
+    jsmntok_t tokens[24];
     jsmn_init(&parser);
-    int n = jsmn_parse(&parser, line, line_len, tokens, 16);
+    int n = jsmn_parse(&parser, line, line_len, tokens, 24);
     if(n < 1 || tokens[0].type != JSMN_OBJECT) return;
 
     char title[ALERT_TITLE_LEN] = {0};
     char id[ALERT_ID_LEN] = {0};
+    char proj[24] = {0};
     int v;
     furi_mutex_acquire(app->mtx, FuriWaitForever);
     if((v = json_find_key(line, tokens, n, "look")) >= 0 && tokens[v].type == JSMN_STRING) {
@@ -1076,7 +1090,9 @@ static void handle_alert_line(ClaudeBuddyApp* app, const char* line, size_t line
         if((v = json_find_key(line, tokens, n, "id")) >= 0 && tokens[v].type == JSMN_STRING)
             json_tok_strcpy(line, &tokens[v], id, sizeof(id));
         if(!id[0]) strlcpy(id, title, sizeof(id));
-        if(title[0]) alert_push(app, AlertKindThread, id, title);
+        if((v = json_find_key(line, tokens, n, "proj")) >= 0 && tokens[v].type == JSMN_STRING)
+            json_tok_strcpy(line, &tokens[v], proj, sizeof(proj));
+        if(title[0]) alert_push(app, AlertKindThread, id, title, proj);
     } else if((v = json_find_key(line, tokens, n, "ask")) >= 0 && tokens[v].type == JSMN_STRING) {
         /* Desktop's own prompt outranks a hook prompt: the hook races
          * Claude's normal prompt anyway, so dropping it loses nothing. */
@@ -1084,6 +1100,15 @@ static void handle_alert_line(ClaudeBuddyApp* app, const char* line, size_t line
             json_tok_strcpy(line, &tokens[v], app->prompt_tool, sizeof(app->prompt_tool));
             app->prompt_id[0] = '\0';
             app->prompt_hint[0] = '\0';
+            app->prompt_proj[0] = '\0';
+            app->prompt_thread[0] = '\0';
+            if((v = json_find_key(line, tokens, n, "proj")) >= 0 &&
+               tokens[v].type == JSMN_STRING)
+                json_tok_strcpy(line, &tokens[v], app->prompt_proj, sizeof(app->prompt_proj));
+            if((v = json_find_key(line, tokens, n, "thread")) >= 0 &&
+               tokens[v].type == JSMN_STRING)
+                json_tok_strcpy(
+                    line, &tokens[v], app->prompt_thread, sizeof(app->prompt_thread));
             if((v = json_find_key(line, tokens, n, "id")) >= 0 && tokens[v].type == JSMN_STRING)
                 json_tok_strcpy(line, &tokens[v], app->prompt_id, sizeof(app->prompt_id));
             if((v = json_find_key(line, tokens, n, "hint")) >= 0 &&
@@ -1177,7 +1202,7 @@ static void alerts_service(ClaudeBuddyApp* app) {
     if(app->turn_done_at_ms && now - app->turn_done_at_ms >= TURN_DONE_SETTLE_MS) {
         if(!app->turn_alerts_off && app->bt_status == BtStatusConnected &&
            app->mode != ClaudeBuddyModePrompt && app->hb_running <= app->turn_done_running) {
-            alert_push(app, AlertKindYourTurn, "turn", "");
+            alert_push(app, AlertKindYourTurn, "turn", "", "");
         }
         app->turn_done_at_ms = 0;
     }
@@ -1375,6 +1400,8 @@ static void handle_rx_line(ClaudeBuddyApp* app, const char* line, size_t line_le
             json_tok_strcpy(line, &tokens[v], app->prompt_hint, sizeof(app->prompt_hint));
         app->mode = ClaudeBuddyModePrompt;
         app->prompt_from_hook = false; /* Desktop's prompt takes the screen */
+        app->prompt_proj[0] = '\0';
+        app->prompt_thread[0] = '\0';
     } else if(!app->prompt_from_hook) {
         /* Desktop cleared the prompt — drop the modal. A hook battle
          * isn't Desktop's to clear; it ends on answer, cancel or ttl. */
@@ -1508,7 +1535,20 @@ static void claude_buddy_draw(Canvas* canvas, void* ctx) {
         /* Combat zone — tool glyph (left) + attention pet (right).
          * Tool glyph is the generic framed "?"; tool NAME sits in
          * the banner above, so the left slot stays stage-agnostic. */
-        canvas_draw_icon(canvas, 16, 14, &I_icon_tool_32x32);
+        if(app->prompt_from_hook && (app->prompt_proj[0] || app->prompt_thread[0])) {
+            /* Hook battle: say where it's from instead of the "?" glyph.
+             * Project in bold, session title under it, wrapped. */
+            char where[sizeof(app->prompt_proj) + sizeof(app->prompt_thread) + 8];
+            snprintf(
+                where,
+                sizeof(where),
+                "\e#%s\e#\n%s",
+                app->prompt_proj[0] ? app->prompt_proj : "Claude",
+                app->prompt_thread);
+            elements_text_box(canvas, 1, 13, 76, 34, AlignLeft, AlignCenter, where, true);
+        } else {
+            canvas_draw_icon(canvas, 16, 14, &I_icon_tool_32x32);
+        }
         canvas_draw_icon(canvas, 80, 14, attn_32_for_stage(app->anim_stage));
 
         canvas_draw_line(canvas, 0, 47, 127, 47);
@@ -1566,7 +1606,13 @@ static void claude_buddy_draw(Canvas* canvas, void* ctx) {
             snprintf(body, sizeof(body), "\e#%s\e#", a->title);
             elements_text_box(canvas, 2, 15, 124, 33, AlignCenter, AlignCenter, body, true);
             canvas_set_font(canvas, FontSecondary);
-            canvas_draw_str_aligned(canvas, 64, 52, AlignCenter, AlignCenter, "thread");
+            char tail[40];
+            if(a->proj[0]) {
+                snprintf(tail, sizeof(tail), "thread in %s", a->proj);
+            } else {
+                strlcpy(tail, "thread", sizeof(tail));
+            }
+            canvas_draw_str_aligned(canvas, 64, 52, AlignCenter, AlignCenter, tail);
         } else {
             elements_text_box(
                 canvas,

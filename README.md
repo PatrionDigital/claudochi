@@ -148,10 +148,10 @@ mac-helper/bin/claudochi-alert clear "*"
 `watch` mode reads one JSON file per thread in each folder it watches:
 
 ```json
-{"id":"cmsg_0169...","title":"Fix Safari export button","needs":true}
+{"id":"cmsg_0169...","title":"Fix Safari export button","project":"Meidaimae","needs":true}
 ```
 
-`"needs": true` raises the card, `false` (or deleting the file) clears it.
+`"project"` is optional and shows as "thread in Meidaimae". `"needs": true` raises the card, `false` (or deleting the file) clears it.
 Everything still waiting is re-sent when the Flipper reconnects. The helper puts
 a `.gitignore` of `*` in each folder so the files stay out of git. Logs go to
 `~/Library/Logs/claudochi-alert.log`. The first run asks for Bluetooth
@@ -180,6 +180,12 @@ session on the Mac (Terminal, Desktop, Remote Control) that isn't in auto mode:
   }
 }
 ```
+
+The battle screen shows where the prompt comes from in place of the `?`
+glyph: the project (the git repo folder holding the session's `cwd`) in bold,
+and the session's title under it. The title comes from the transcript's latest
+`custom-title` record, else its latest `ai-title`. Sessions with neither (many
+Remote Control sessions) show the project alone.
 
 Put that in `~/.claude/settings.json` (all projects) or a project's
 `.claude/settings.json`. The hook writes `{"ask":"Bash","hint":"...","id":"h1a2b","ttl":55}`

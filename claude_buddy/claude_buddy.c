@@ -25,6 +25,7 @@
 #include <notification/notification_messages.h>
 #include <gui/icon_animation.h>
 #include <furi_hal_power.h>
+#include <furi_hal_rtc.h>
 #include <storage/storage.h>
 #include <gui/elements.h>
 
@@ -93,6 +94,13 @@ typedef struct {
 /* Persisted flag bits in ClaudeBuddyPersist.reserved[0]. Zero means
  * defaults, so state files from older versions load unchanged. */
 #define PERSIST_FLAG_TURN_ALERTS_OFF (1u << 0)
+/* ClaudeBuddyPersist.reserved[1] holds the RTC Unix timestamp (seconds)
+ * at save. 0 = unknown (files from v0.8.2 and earlier), which skips the
+ * offline catch-up on load. */
+#define PERSIST_SLOT_SAVED_RTC       (1u)
+/* Ignore offline gaps longer than this — a gap that big almost always
+ * means the RTC was reset or set wrong, not that the pet sat for months. */
+#define OFFLINE_CATCHUP_MAX_S        (60u * 24u * 3600u)
 
 /* Two-tone beep + buzz + backlight. Respects the Flipper's own volume
  * and vibro settings (Stealth mode stays silent). */
@@ -685,6 +693,7 @@ static void persist_save(ClaudeBuddyApp* app) {
     };
     memset(state.reserved, 0, sizeof(state.reserved));
     if(app->turn_alerts_off) state.reserved[0] |= PERSIST_FLAG_TURN_ALERTS_OFF;
+    state.reserved[PERSIST_SLOT_SAVED_RTC] = furi_hal_rtc_get_timestamp();
 
     File* f = storage_file_alloc(storage);
     if(storage_file_open(f, CB_STATE_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
@@ -695,6 +704,25 @@ static void persist_save(ClaudeBuddyApp* app) {
     furi_record_close(RECORD_STORAGE);
 
     app->last_save_ms = furi_get_tick();
+}
+
+/* Catch up on decay for the time the app was closed or the Flipper
+ * was off, using the battery-backed RTC. Same per-minute rates as the
+ * live gotchi_tick decay. Skipped when the save predates the RTC slot,
+ * the clock went backwards, or the gap is implausibly long. */
+static void persist_apply_offline_decay(ClaudeBuddyApp* app, uint32_t saved_rtc) {
+    if(!saved_rtc) return;
+    uint32_t now_rtc = furi_hal_rtc_get_timestamp();
+    if(now_rtc <= saved_rtc) return;
+    uint32_t gap_s = now_rtc - saved_rtc;
+    if(gap_s > OFFLINE_CATCHUP_MAX_S) return;
+    uint32_t minutes = gap_s / 60u;
+    uint32_t play_loss = minutes * PLAY_DECAY_PER_MIN;
+    uint32_t feed_loss = minutes * FEED_DECAY_PER_MIN;
+    app->play_level = (app->play_level > play_loss) ? app->play_level - play_loss : 0;
+    app->feed_level = (app->feed_level > feed_loss) ? app->feed_level - feed_loss : 0;
+    FURI_LOG_I(TAG, "offline %lu min: play -%lu feed -%lu",
+               (unsigned long)minutes, (unsigned long)play_loss, (unsigned long)feed_loss);
 }
 
 static void persist_load(ClaudeBuddyApp* app) {
@@ -714,6 +742,7 @@ static void persist_load(ClaudeBuddyApp* app) {
             app->interaction_bytes = state.interaction_bytes;
             app->turn_alerts_off =
                 (state.reserved[0] & PERSIST_FLAG_TURN_ALERTS_OFF) != 0;
+            persist_apply_offline_decay(app, state.reserved[PERSIST_SLOT_SAVED_RTC]);
         }
         /* else: stale magic/version → keep zeros (fresh pet). */
     }

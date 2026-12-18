@@ -95,6 +95,8 @@ Combined bar state derives mood: both high → `content`, food high + play low �
 - Blue LED solid while a central is connected.
 - Vibro buzz + backlight-wake on prompt arrival.
 - Clean teardown: restores the stock Serial BLE profile on app exit.
+- **About screen**: press Up on the home screen for the version and credits;
+  OK or Back closes it.
 - **Konami code** on the home screen (Up Up Down Down Left Right Left Right)
   resets the pet to a fresh egg.
 - Persistent state on SD card at `/ext/apps_data/claude_buddy/state.bin` —

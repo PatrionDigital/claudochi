@@ -204,6 +204,10 @@ typedef enum {
 #define STARVING_SUSTAIN_MS      (300000u) /* 5min of zero feed = starving */
 #define AUTOSAVE_INTERVAL_MS     (300000u) /* save every 5 min */
 
+/* Shown on the About screen. Keep in step with fap_version in
+ * application.fam (the SDK doesn't expose that to C). */
+#define CB_VERSION_STR           "0.8.4"
+
 /* Persistence — state survives across app restarts. */
 #define CB_STATE_MAGIC           (0x43424450u)  /* "CBDP" */
 #define CB_STATE_VERSION         (1u)
@@ -390,6 +394,9 @@ typedef struct {
     /* Konami-code reset: tracks how many correct keys of the sequence
      * have been pressed in order. On full match, resets the pet. */
     uint8_t konami_progress;
+
+    /* About screen (Up on the home screen). Not persisted. */
+    bool about_open;
 
     /* Attention alerts — see AlertKind above. alerts[0] is on screen. */
     ClaudeBuddyAlert alerts[ALERT_QUEUE_MAX];
@@ -1512,6 +1519,7 @@ static void claude_buddy_draw(Canvas* canvas, void* ctx) {
     bool in_narration = app->narration_until_ms > now_ms;
 
     if(mode == ClaudeBuddyModePrompt || in_narration) {
+        app->about_open = false; /* battles win; don't pop back after */
         /* Pokemon-style battle modal:
          *   y=0..10   banner    "Wild <tool> appeared!"
          *   y=11      divider
@@ -1633,6 +1641,30 @@ static void claude_buddy_draw(Canvas* canvas, void* ctx) {
             canvas_draw_str(canvas, 1, 63, pos);
         }
         canvas_draw_str_aligned(canvas, 127, 63, AlignRight, AlignBottom, "OK: got it");
+
+        furi_mutex_release(app->mtx);
+        return;
+    }
+
+    if(app->about_open) {
+        /* About screen, same chrome as the alert card:
+         *   y=0..13   inverted header "About"
+         *   y=16..60  name + version, author, repo, button hint */
+        canvas_draw_box(canvas, 0, 0, 128, 14);
+        canvas_set_color(canvas, ColorWhite);
+        canvas_set_font(canvas, FontPrimary);
+        canvas_draw_str_aligned(canvas, 64, 7, AlignCenter, AlignCenter, "About");
+        canvas_set_color(canvas, ColorBlack);
+
+        canvas_draw_str_aligned(
+            canvas, 64, 22, AlignCenter, AlignCenter, "Claudochi v" CB_VERSION_STR);
+        canvas_set_font(canvas, FontSecondary);
+        canvas_draw_str_aligned(canvas, 64, 33, AlignCenter, AlignCenter, "Created by Patrick");
+        canvas_draw_str_aligned(
+            canvas, 64, 43, AlignCenter, AlignCenter, "PatrionDigital/claudochi");
+        canvas_draw_str_aligned(
+            canvas, 64, 53, AlignCenter, AlignCenter, "Hardware Buddy for Claude");
+        canvas_draw_str_aligned(canvas, 127, 63, AlignRight, AlignBottom, "Back: close");
 
         furi_mutex_release(app->mtx);
         return;
@@ -1891,6 +1923,19 @@ int32_t claude_buddy_app(void* p) {
 
         if(event.type != InputTypeShort) continue;
 
+        /* About screen: OK or Back closes it (Back must not exit the
+         * app from here). Arrow keys fall through so the Konami code
+         * still works — it starts with Up, which is what opened it. */
+        furi_mutex_acquire(app->mtx, FuriWaitForever);
+        bool about_close = app->about_open &&
+                           (event.key == InputKeyOk || event.key == InputKeyBack);
+        if(about_close) app->about_open = false;
+        furi_mutex_release(app->mtx);
+        if(about_close) {
+            view_port_update(app->view_port);
+            continue;
+        }
+
         /* Back exits, regardless of mode (alert cards handled above). */
         if(event.key == InputKeyBack) break;
 
@@ -1924,6 +1969,11 @@ int32_t claude_buddy_app(void* p) {
             } else {
                 app->konami_progress = (event.key == KONAMI_CODE[0]) ? 1 : 0;
             }
+
+            /* Up opens About; any other arrow closes it again. Konami
+             * (Up Up Down ...) therefore flashes About, then carries
+             * on to the reset as before. */
+            app->about_open = (event.key == InputKeyUp) && !konami_fired;
         }
 
         furi_mutex_release(app->mtx);
